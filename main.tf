@@ -64,6 +64,19 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
+# Table de routage explicite pour les sous-reseaux prives (routage local uniquement, sans NAT Gateway).
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.tp.id
+
+  tags = { Name = "${var.project_name}-private-rt" }
+}
+
+resource "aws_route_table_association" "private" {
+  count          = 2
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private.id
+}
+
 resource "aws_security_group" "web" {
   name        = "${var.project_name}-web-sg"
   description = "Acces HTTP au serveur et SSH limite a votre adresse IP"
@@ -119,10 +132,24 @@ resource "aws_instance" "web" {
 
   user_data = <<-EOF
     #!/bin/bash
+    set -euo pipefail
     apt-get update
     apt-get install -y nginx
     systemctl enable --now nginx
-    printf '<h1>TP Terraform - ${var.project_name}</h1><p>Serveur Ubuntu configure automatiquement.</p>' > /var/www/html/index.nginx-debian.html
+    cat <<'HTML' > /var/www/html/index.nginx-debian.html
+    <!DOCTYPE html>
+    <html lang="fr">
+    <head>
+      <meta charset="utf-8">
+      <title>TP3 Terraform AWS - ${var.project_name}</title>
+    </head>
+    <body>
+      <h1>TP3 : Infrastructure as Code avec Terraform (Groupe 3)</h1>
+      <p>Projet : <strong>${var.project_name}</strong></p>
+      <p>Page de demonstration Nginx sur Ubuntu (EC2) prouvant le fonctionnement du reseau et du serveur.</p>
+    </body>
+    </html>
+    HTML
   EOF
 
   tags = { Name = "${var.project_name}-web" }
