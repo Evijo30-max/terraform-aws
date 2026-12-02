@@ -1,97 +1,133 @@
 # TP3 — Infrastructure as Code avec Terraform (Groupe 3)
 
-Ce dépôt prépare le TP demandé par le professeur. Il décrit une petite infrastructure AWS avec Terraform : un réseau VPC, deux sous-réseaux publics, deux sous-réseaux privés, un serveur Ubuntu qui affiche une page web, puis un Application Load Balancer que l'on peut ajouter pour l'étape 12.
+Ce dépôt contient la configuration Terraform du TP3 pour déployer une petite infrastructure web sur AWS (région `eu-north-1`, Stockholm) : un réseau privé virtuel (**VPC**), deux sous-réseaux publics, deux sous-réseaux privés, une instance virtuelle **EC2** sous Ubuntu servant une page de démonstration **Nginx**, et un **Application Load Balancer** (**ALB**) optionnel pour l'étape 12.
 
-## Ce que vous allez apprendre
+> [!NOTE]
+> **Ce qui est vérifié et ce qui reste à faire**
+> - **Vérifié localement** : initialisation Terraform (`hashicorp/aws` v6.74.0), formatage et validation locale de la configuration.
+> - **Reste à faire par le groupe** : vérifier le solde de crédits et l'offre gratuite dans la console AWS, exécuter `terraform plan`, approuver puis lancer `terraform apply` (étape de base puis étape 12 avec ALB), capturer les preuves dans la console AWS et nettoyer avec `terraform destroy`. Aucune ressource AWS n'a encore été créée depuis cette session.
 
-Terraform est un outil qui lit des fichiers déclaratifs (`.tf`) et compare l'infrastructure souhaitée à ce qui existe déjà. `plan` montre les changements proposés, `apply` les crée ou les modifie, et `destroy` supprime les ressources suivies par cet état Terraform.
+---
 
-Dans ce projet, l'instance web est placée dans un sous-réseau public afin de rendre le premier exercice facile à observer. Les sous-réseaux privés sont créés pour montrer la séparation réseau, mais ne reçoivent pas de route vers Internet et n'hébergent pas de serveur. Un NAT Gateway n'est volontairement pas créé : il ajouterait un coût continu pour ce TP.
+## Architecture en un coup d'œil
 
-## Architecture
+```mermaid
+flowchart TB
+    Internet["Internet (Visiteur HTTP)"] --> IGW["Internet Gateway (IGW)"]
+    IGW -->|"Étape 12 uniquement"| ALB["Application Load Balancer (2 sous-réseaux publics)"]
+    IGW -->|"Sans ALB (étape initiale)"| EC2["EC2 Ubuntu + Nginx (sous-réseau public 1)"]
+    ALB -->|"Port 80"| EC2
 
-```text
-                         Internet
-                            |
-                  Internet Gateway (IGW)
-                            |
-            +---------------+---------------+
-            |                               |
-       Sous-réseau public 1            Sous-réseau public 2
-       EC2 Ubuntu + Nginx               (disponibilité)
-            |
-       [option étape 12]
-       Application Load Balancer
-
-       Sous-réseau privé 1             Sous-réseau privé 2
-       (créé, sans route Internet)     (créé, sans route Internet)
+    subgraph VPC["VPC (10.0.0.0/16)"]
+        subgraph Pub["Sous-réseaux publics (route 0.0.0.0/0 -> IGW)"]
+            Pub1["Public 1 (10.0.1.0/24)"]
+            Pub2["Public 2 (10.0.2.0/24)"]
+        end
+        subgraph Priv["Sous-réseaux privés (route locale uniquement, sans NAT)"]
+            Priv1["Privé 1 (10.0.11.0/24)"]
+            Priv2["Privé 2 (10.0.12.0/24)"]
+        end
+    end
 ```
 
-Quand le load balancer est activé, le trafic HTTP passe par lui. Le groupe de sécurité de l'EC2 n'accepte alors HTTP que depuis le load balancer. SSH est limité au CIDR `admin_cidr`; laissez `key_pair_name` vide si vous ne comptez pas vous connecter en SSH.
+### Limites pédagogiques importantes
 
-## Prérequis
+- **Une seule instance EC2 cible** : lorsque le Load Balancer (répartiteur de charge) est activé à l'étape 12, il démontre le routage HTTP et la vérification de santé (*health check*) vers le serveur, mais **il ne démontre pas la répartition de charge entre plusieurs serveurs EC2**.
+- **Sous-réseaux privés sans NAT Gateway** : les deux sous-réseaux privés possèdent une table de routage locale explicite sans accès sortant vers Internet. Ils montrent la séparation réseau demandée par le TP, sans héberger de serveur ni créer de *NAT Gateway* (qui générerait des coûts continus).
+- **Page Nginx de test** : la page HTML affichée sert uniquement à prouver que le réseau, le serveur et le pare-feu fonctionnent. Elle ne constitue pas une application métier complète.
 
-- Terraform installé (version 1.15 ou plus récente) et AWS CLI version 2.32 ou plus récente.
-- Un compte AWS. Ne mettez jamais de mot de passe ou de clé AWS dans ce dépôt.
-- Un utilisateur/role AWS autorisé à créer les ressources du TP (VPC, sous-réseaux, routes, groupes de sécurité, EC2 et, pour l'étape 12, ELB).
-- Pour SSH uniquement : une paire de clés EC2 créée dans la région choisie et l'adresse IP publique de l'étudiant au format `/32`.
+---
 
-La région par défaut est `eu-north-1` (Stockholm), celle indiquée dans la console du compte du groupe. La configuration demande deux zones de disponibilité. Vérifiez que votre compte peut créer une instance `t3.micro` dans cette région; les quotas et disponibilités dépendent du compte.
+## Glossaire rapide
 
-### Connexion AWS pour ce compte
+Pour les définitions détaillées et exemples concrets, consultez [docs/glossary.md](docs/glossary.md).
 
-Ce compte utilise la nouvelle expérience AWS. La connexion temporaire recommandée pour Terraform se fait avec AWS CLI (`aws login`), sans copier de clé secrète AWS dans le projet. La version Terraform du projet et celle du fournisseur AWS sont choisies pour accepter cette méthode.
+- **VPC (*Virtual Private Cloud*)** : votre réseau privé virtuel isolé dans AWS.
+- **Sous-réseau (*Subnet*)** : une subdivision du VPC. Un sous-réseau **public** a une route vers Internet via l'*Internet Gateway* ; un sous-réseau **privé** n'en a pas.
+- **EC2 (*Elastic Compute Cloud*)** : une machine virtuelle dans le cloud AWS (ici Ubuntu 24.04 avec Nginx).
+- **Groupe de sécurité (*Security Group*)** : un pare-feu virtuel qui filtre le trafic entrant et sortant d'une ressource.
+- **ALB (*Application Load Balancer*)** : un répartiteur de charge HTTP qui reçoit les requêtes publiques sur deux sous-réseaux publics et les transmet au serveur cible.
+- **État Terraform (*State*, `terraform.tfstate`)** : le fichier local qui mémorise les ressources réellement créées par Terraform dans AWS.
 
-Après avoir installé AWS CLI 2.32 ou plus récent, ouvrez PowerShell et lancez `aws login`. Une fenêtre de navigateur s'ouvrira pour vous connecter au compte AWS. Ensuite, `aws sts get-caller-identity` permet de confirmer la connexion. Ne publiez pas sa sortie : elle contient l'identifiant du compte.
+---
 
-La console du compte indique actuellement l'offre gratuite, 100 USD de crédits et 183 jours restants. AWS indique que l'offre gratuite n'entraîne pas de frais tant que le compte n'est pas mis à niveau vers une offre payante; l'utilisation des ressources consomme cependant les crédits disponibles. Ne cliquez pas sur « Mettre à niveau » pour ce TP. Suivez le solde dans la page Facturation avant et après les manipulations.
+## Rôle des fichiers du dépôt
 
-## Démarrage accompagné
+| Fichier / Dossier | Rôle |
+| --- | --- |
+| `versions.tf` | Définit la version minimale de Terraform (`>= 1.15.0`) et du fournisseur AWS (`>= 6.23.0, < 7.0.0`), ainsi que la région par défaut (`eu-north-1`). |
+| `variables.tf` | Déclare les paramètres configurables (nom de projet, région, plages réseau CIDR, IP SSH autorisée, activation du Load Balancer) avec des règles de validation. |
+| `main.tf` | Décrit toute l'infrastructure AWS (VPC, sous-réseaux, tables de routage, groupes de sécurité, EC2 Ubuntu/Nginx, et ALB optionnel). Conservé en un seul fichier pour rester fidèle à la tâche 4 du TP et facile à lire. |
+| `outputs.tf` | Affiche les identifiants créés (`vpc_id`, sous-réseaux, `instance_id`), l'URL de test (`application_url`) et la commande SSH indicative. |
+| `terraform.tfvars.example` | Modèle de configuration sans secrets à copier vers `terraform.tfvars` (qui est ignoré par Git). |
+| `.terraform.lock.hcl` | Verrouille la version exacte du fournisseur AWS (`6.74.0`) pour que toute l'équipe utilise la même version. Doit être conservé dans Git. |
+| `.gitignore` | Empêche d'envoyer sur GitHub le dossier `.terraform/`, les fichiers d'état (`*.tfstate*`) et votre vrai fichier `terraform.tfvars`. |
+| `docs/` | Documentation détaillée : [architecture](docs/architecture.md), [glossaire](docs/glossary.md), [guide de déploiement](docs/deployment-runbook.md), [coûts et sécurité](docs/costs-and-safety.md) et [guide Git/GitHub](docs/push-guide.md). |
+| `collaboration/prompts/` | Quatre prompts prêts à copier pour répartir des tâches documentaires entre coéquipiers. |
 
-Ouvrez un terminal dans ce dossier.
+---
 
-1. Copiez `terraform.tfvars.example` vers `terraform.tfvars`.
-2. Remplacez `admin_cidr` par votre IP publique suivie de `/32`, par exemple `198.51.100.25/32`. Si vous n'utilisez pas SSH, gardez la valeur de boucle locale proposée.
-3. Connectez-vous à AWS avec `aws login` dans PowerShell.
-4. Lancez `terraform init` pour télécharger le fournisseur AWS.
-5. Lancez `terraform fmt` pour formater les fichiers.
-6. Lancez `terraform validate` pour vérifier la configuration.
-7. Lancez `terraform plan` et lisez les ressources qui seront créées. Le plan doit notamment montrer une VPC, quatre sous-réseaux, une instance EC2 et les règles réseau.
-8. Quand vous êtes prêt à créer ces ressources, lancez `terraform apply` et examinez le plan affiché avant de répondre `yes`.
-9. Après le démarrage de l'instance, ouvrez l'adresse affichée par `terraform output -raw application_url`. Le démarrage de Nginx peut prendre quelques minutes.
+## Prérequis et vérifications avant déploiement
 
-## Étape 12 — ajouter le load balancer
+1. **Outils installés** : Terraform CLI (`>= 1.15.0`, testé avec `1.17.2`) et AWS CLI (`>= 2.32`, testé avec `2.43.1`).
+2. **Projet AWS et région** : utilisez le projet AWS existant du groupe dans la région `eu-north-1` (Stockholm). N'utilisez ni clés d'accès permanentes ni secrets dans le dépôt : la connexion se fait via `aws login` (identifiants temporaires).
+3. **Vérification du plan et des crédits** : avant tout `terraform apply`, ouvrez les paramètres de facturation de votre projet AWS pour vérifier que vous êtes toujours sur l'offre gratuite (*Free plan*) et consulter le solde de crédits restant. **Ne cliquez jamais sur « Mettre à niveau » (*Upgrade*) pour ce TP.**
+4. **SSH (optionnel)** : si vous voulez vous connecter en SSH, créez une paire de clés EC2 dans `eu-north-1` et indiquez votre adresse IP publique suivie de `/32` dans `admin_cidr` (exemple : `203.0.113.10/32`). La valeur par défaut `127.0.0.1/32` bloque volontairement tout accès SSH externe. **N'utilisez jamais `0.0.0.0/0` pour SSH.**
 
-Dans `terraform.tfvars`, ajoutez ou modifiez :
+---
 
-```hcl
-enable_load_balancer = true
-```
+## Commandes Windows PowerShell (une étape à la fois)
 
-Puis relancez `terraform plan`, examinez les changements, et lancez `terraform apply`. Terraform ajoute un Application Load Balancer, son écouteur HTTP, son groupe cible et la vérification de santé. L'adresse de `application_url` devient celle du load balancer. L'ALB est déployé dans les deux sous-réseaux publics, comme l'exige AWS.
+### A. Commandes locales ou de lecture seule (ne créent rien dans AWS)
 
-Pour revenir à l'étape sans load balancer, réglez l'option sur `false`, puis faites `plan` et `apply`.
+1. **Copier le modèle de variables** (à faire une seule fois) :
+   ```powershell
+   Copy-Item terraform.tfvars.example terraform.tfvars
+   ```
+   Adaptez ensuite `terraform.tfvars` (au minimum `admin_cidr` si vous utilisez SSH).
 
-## Étape 13 — nettoyage
+2. **Se connecter à AWS avec des identifiants temporaires** (ouvre le navigateur ; choisissez le projet du TP) :
+   ```powershell
+   aws login
+   ```
 
-Lorsque le TP est terminé, lancez `terraform plan -destroy`, examinez le résultat, puis `terraform destroy` et confirmez avec `yes`. Vérifiez ensuite dans la console AWS que les ressources du TP ont disparu. `destroy` supprime les ressources de l'état Terraform courant : utilisez-le uniquement si cet état correspond bien à votre environnement de TP.
+3. **Initialiser le dossier Terraform** (télécharge le plugin AWS ; ne crée rien dans AWS) :
+   ```powershell
+   terraform init
+   ```
 
-L'EC2 et surtout l'Application Load Balancer peuvent engendrer des frais pendant leur fonctionnement. Détruisez-les après la démonstration. L'état Terraform local (`terraform.tfstate`) contient des informations sur l'infrastructure : il est ignoré par Git et ne doit pas être partagé publiquement.
+4. **Formater les fichiers `.tf`** (réécriture locale uniquement) :
+   ```powershell
+   terraform fmt
+   ```
 
-## Organisation du code
+5. **Vérifier la syntaxe et la cohérence locale** :
+   ```powershell
+   terraform validate
+   ```
 
-- `versions.tf` : version Terraform, fournisseur AWS et région.
-- `main.tf` : réseau, règles de sécurité, serveur Ubuntu/Nginx et ressources optionnelles du load balancer.
-- `variables.tf` : paramètres que vous pouvez adapter.
-- `outputs.tf` : identifiants et URL utiles après la création.
-- `terraform.tfvars.example` : exemple de paramètres sans identifiants secrets.
+6. **Prévisualiser les changements dans AWS** (contacte AWS en lecture seule, ne crée rien) :
+   ```powershell
+   terraform plan
+   ```
 
-## Travail à deux
+### B. Commandes qui créent, modifient ou suppriment de vraies ressources AWS
 
-Vous pouvez réaliser ensemble les étapes 1 à 11 en expliquant chaque ressource dans `main.tf`. Pour l'étape 12, votre ami peut prendre en charge l'ajout du load balancer, la lecture du plan et la documentation de sa partie. Utilisez une branche Git par personne, puis relisez les changements avant de les intégrer.
+> [!WARNING]
+> Les deux commandes ci-dessous modifient votre infrastructure réelle dans AWS et consomment des crédits de l'offre gratuite. Vérifiez toujours le résultat de `terraform plan` avant de confirmer par `yes`.
 
-Le fichier d'état par défaut reste local à chaque clone. Pour une démonstration en groupe, une seule personne doit exécuter `apply` et `destroy` depuis une copie donnée. Ne partagez pas deux exécutions simultanées avec des états locaux différents : elles ne se coordonnent pas.
+7. **Déployer l'infrastructure** (étape initiale sans ALB, puis étape 12 après avoir mis `enable_load_balancer = true` dans `terraform.tfvars`) :
+   ```powershell
+   terraform apply
+   ```
+   Une fois terminé, affichez l'URL de test :
+   ```powershell
+   terraform output -raw application_url
+   ```
 
-## Limites pédagogiques
+8. **Détruire l'infrastructure à la fin du TP (étape 13)** :
+   ```powershell
+   terraform destroy
+   ```
 
-Cette version privilégie la lisibilité. Le serveur est exposé dans un sous-réseau public, l'application web est un simple Nginx, et aucun NAT, bastion, HTTPS, autoscaling, stockage distant d'état ou pipeline CI n'est configuré. Ces sujets peuvent faire l'objet d'améliorations après validation du TP de base.
+Pour le déroulé complet pas à pas (étape de base, ajout de l'ALB, captures de preuves et nettoyage), suivez [docs/deployment-runbook.md](docs/deployment-runbook.md).
