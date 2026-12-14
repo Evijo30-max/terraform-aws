@@ -18,26 +18,45 @@ Ce document détaille les composants créés par Terraform dans `main.tf` et le 
 
 ## Flux de trafic selon l'étape
 
+La variable `enable_load_balancer` (dans `variables.tf`) et la sortie `application_url` (dans `outputs.tf`) pilotent la bascule entre les deux étapes du TP :
+
 ### Étape A — Sans Load Balancer (`enable_load_balancer = false`)
+
+L'utilisateur accède directement à l'instance EC2 via son IP publique (`http://<IP_EC2>`).
 
 ```text
 Visiteur (HTTP :80)
-   └─▶ Internet Gateway
-          └─▶ Sous-réseau public 1
-                 └─▶ Security Group EC2 (autorise HTTP depuis 0.0.0.0/0)
-                        └─▶ Instance EC2 Ubuntu + Nginx
+   └─▶ Internet Gateway (aws_internet_gateway.tp)
+          └─▶ Sous-réseau public 1 (10.0.1.0/24)
+                 └─▶ Security Group EC2 (aws_security_group.web : HTTP :80 ouvert à 0.0.0.0/0)
+                        └─▶ Instance EC2 Ubuntu + Nginx (aws_instance.web)
 ```
 
 ### Étape B — Avec Load Balancer (`enable_load_balancer = true`)
 
+L'utilisateur passe obligatoirement par le nom DNS du Load Balancer (`http://<DNS_ALB>`). Terraform crée l'ALB sur les **deux sous-réseaux publics** (`10.0.1.0/24` et `10.0.2.0/24`) et **remplace** la règle HTTP du groupe de sécurité de l'EC2 : l'accès HTTP direct à l'IP de l'EC2 depuis Internet est bloqué, seul l'ALB peut lui parler.
+
 ```text
 Visiteur (HTTP :80)
-   └─▶ Internet Gateway
-          └─▶ Application Load Balancer (dans Public 1 et Public 2)
-                 └─▶ Security Group ALB (autorise HTTP depuis 0.0.0.0/0)
-                        └─▶ Security Group EC2 (autorise HTTP UNIQUEMENT depuis le Security Group ALB)
-                               └─▶ Instance EC2 Ubuntu + Nginx
+   └─▶ Internet Gateway (aws_internet_gateway.tp)
+          └─▶ Application Load Balancer (aws_lb.web sur Public 1 et Public 2)
+                 └─▶ Security Group ALB (aws_security_group.alb : HTTP :80 ouvert à 0.0.0.0/0)
+                        └─▶ Security Group EC2 (aws_security_group.web : HTTP :80 UNIQUEMENT depuis aws_security_group.alb)
+                               └─▶ Instance EC2 Ubuntu + Nginx (aws_instance.web dans Public 1)
 ```
+
+## Choix pédagogiques clés à connaître pour la soutenance
+
+### Pourquoi une table de routage privée sans *NAT Gateway* ?
+
+- Les sous-réseaux privés (`10.0.11.0/24` et `10.0.12.0/24`) sont associés à `aws_route_table.private`, qui ne contient aucune route vers Internet : le trafic reste strictement limité à la VPC (`10.0.0.0/16 -> local`).
+- Une *NAT Gateway* permettrait à des machines privées de sortir sur Internet (pour télécharger des paquets), mais AWS la facture en continu à l'heure et au volume de données. Ne pas en créer démontre **l'isolation réseau demandée par le TP sans coût supplémentaire**.
+- C'est aussi pour cette raison que l'instance EC2 (`aws_instance.web`) est placée dans le premier sous-réseau public (`aws_subnet.public[0]`) : elle peut ainsi télécharger et installer Nginx au démarrage (`user_data`), puis répondre en HTTP à l'Étape A.
+
+### Pourquoi une seule instance EC2 derrière l'ALB ?
+
+- AWS impose qu'un Application Load Balancer soit rattaché à au moins **deux sous-réseaux publics dans deux zones de disponibilité distinctes** (ici `10.0.1.0/24` et `10.0.2.0/24`), même si un seul serveur se trouve derrière.
+- Avec une seule instance EC2 enregistrée dans `aws_lb_target_group.web`, l'ALB démontre le **routage HTTP** (écouteur sur le port 80) et la **vérification de santé** (*health check* sur `/` attendant un code `200-399`), mais **pas** la répartition de charge entre plusieurs serveurs.
 
 ## Ce que cette architecture prouve (et ce qu'elle ne prouve pas)
 
