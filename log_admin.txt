@@ -1,0 +1,109 @@
+=====================================================================
+  TP3 TERRAFORM AWS - GROUPE 3
+  PROCÉDURE DE CONNEXION ADMIN (SSH) AU SERVEUR EC2
+=====================================================================
+
+Remplacer partout :
+  <NOM_CLE>  = le nom choisi pour la paire de clés (ex : cle-evijo)
+  <MON_IP>   = votre IP publique du moment (ex : 102.244.12.34)
+  <IP_EC2>   = l'IP publique du serveur affichée par Terraform
+
+Dossier du projet : C:\Users\Poupou\Desktop\terraform-aws
+Région AWS        : eu-north-1 (Europe - Stockholm)
+Utilisateur SSH   : ubuntu
+
+
+---------------------------------------------------------------------
+A. CONFIGURATION (une seule fois)
+---------------------------------------------------------------------
+
+1. Créer la paire de clés dans AWS
+   - Ouvrir : https://eu-north-1.console.aws.amazon.com/ec2/home?region=eu-north-1#KeyPairs:
+   - Vérifier en haut à droite : région Stockholm (eu-north-1)
+   - "Créer une paire de clés" -> Nom : <NOM_CLE> | Type : RSA | Format : .pem
+   - Le fichier <NOM_CLE>.pem se télécharge.
+
+2. Ranger la clé (JAMAIS dans le dossier du projet / jamais sur GitHub)
+   - Déplacer le fichier vers : C:\Users\Poupou\<NOM_CLE>.pem
+   - Si on perd ce fichier, il faut recréer une nouvelle clé.
+
+3. Protéger la clé (sinon Windows refuse avec "UNPROTECTED PRIVATE KEY")
+   Dans PowerShell :
+     icacls C:\Users\Poupou\<NOM_CLE>.pem /inheritance:r
+     icacls C:\Users\Poupou\<NOM_CLE>.pem /grant:r "$($env:USERNAME):(R)"
+
+4. Déclarer la clé dans terraform.tfvars (sans # au début de la ligne)
+     key_pair_name = "<NOM_CLE>"
+
+   ATTENTION : le nom doit être EXACTEMENT le même que dans AWS.
+   Sinon erreur "InvalidKeyPair.NotFound".
+
+
+---------------------------------------------------------------------
+B. À CHAQUE CONNEXION
+---------------------------------------------------------------------
+
+1. Trouver son IP publique du moment
+   - Ouvrir : https://checkip.amazonaws.com
+   - Elle CHANGE souvent (box redémarrée, passage Wi-Fi / données mobiles).
+
+2. Mettre cette IP dans terraform.tfvars (toujours avec /32 à la fin)
+     admin_cidr = "<MON_IP>/32"
+
+3. Appliquer (dans PowerShell, dans le dossier du projet)
+     cd C:\Users\Poupou\Desktop\terraform-aws
+     terraform apply
+   -> taper : yes
+   Remarque : si seul admin_cidr change, seul le pare-feu est modifié.
+   Si key_pair_name change, l'instance EC2 est remplacée (nouvelle IP).
+
+4. Récupérer l'IP actuelle du serveur
+     terraform output
+   -> lire la ligne ssh_command (contient <IP_EC2>)
+
+5. Se connecter
+     ssh -i C:\Users\Poupou\<NOM_CLE>.pem ubuntu@<IP_EC2>
+   -> à la première connexion, répondre : yes
+
+6. Se déconnecter
+     exit
+
+
+---------------------------------------------------------------------
+C. COMMANDES UTILES UNE FOIS CONNECTÉ
+---------------------------------------------------------------------
+
+  hostname                                  nom de la machine
+  systemctl status nginx                    état de Nginx (q pour quitter)
+  sudo tail -f /var/log/nginx/access.log    visites en direct (Ctrl+C pour arrêter)
+  ip a                                      adresses réseau (IP privée 10.0.1.x)
+  df -h                                     espace disque
+  free -h                                   mémoire
+
+
+---------------------------------------------------------------------
+D. DÉPANNAGE
+---------------------------------------------------------------------
+
+  "Connection timed out"
+     -> Votre IP a changé. Refaire B.1, B.2, B.3.
+
+  "Permission denied (publickey)"
+     -> Mauvais fichier .pem, ou utilisateur différent de "ubuntu".
+     -> Vérifier que key_pair_name correspond bien à la clé utilisée.
+
+  "UNPROTECTED PRIVATE KEY FILE"
+     -> Refaire A.3.
+
+  "InvalidKeyPair.NotFound" pendant terraform apply
+     -> Le nom dans terraform.tfvars ne correspond pas à celui dans AWS,
+        ou la clé a été créée dans une autre région que eu-north-1.
+
+
+---------------------------------------------------------------------
+E. RÈGLES DE SÉCURITÉ
+---------------------------------------------------------------------
+
+  - Ne jamais mettre admin_cidr = "0.0.0.0/0" (SSH ouvert au monde entier).
+  - Ne jamais partager ni publier le fichier .pem.
+  - Après la démo : terraform destroy (taper yes) pour arrêter les coûts.

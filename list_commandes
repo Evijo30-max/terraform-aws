@@ -1,0 +1,7 @@
+aws login
+aws configure get region
+terraform fmt 
+terraform validate
+terraform plan
+terraform apply
+terraform destroy
